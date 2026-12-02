@@ -19,6 +19,7 @@ import { mergeMetadata, setTitle, addTag, removeTag, toggleFavorite, setNote, se
 import { parseStatusInput, parseStatusFilter, statusCounts } from '../lib/status.js';
 import { LOCAL_HOST, loadRemotes, loadRemoteState, addRemote, removeRemote, setRemoteDisabled, syncRemotes, findRemoteSessionFiles, tagHost, remoteResumeCommand, remoteLocalCommand } from '../lib/remotes.js';
 import { renameSessionSlug } from '../lib/rename.js';
+import { RULES_FILE, loadRules, saveRules, normalizeRules, previewRules } from '../lib/autorules.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -386,6 +387,38 @@ async function handleRequest(req, res) {
       invalidateCache();
       const fresh = (await getSessions()).find(s => s.id === session.id);
       send({ ok: true, important, status: fresh?.status ?? null, statusExplicit: !!fresh?.statusExplicit });
+      return;
+    }
+
+    // ── Auto-done rules ──────────────────────────────────────────
+    if (path === '/api/rules' && method === 'GET') {
+      send({ file: RULES_FILE, rules: await loadRules() });
+      return;
+    }
+
+    if (path.startsWith('/api/rules') && (method === 'PUT' || method === 'POST') && !isTrustedMutation(req)) {
+      return send({ error: 'Forbidden: send JSON from the local dashboard/CLI' }, 403);
+    }
+
+    if (path === '/api/rules' && method === 'PUT') {
+      const body = await readBody(req);
+      try {
+        const rules = await saveRules(body.rules);
+        invalidateCache();
+        send({ ok: true, file: RULES_FILE, rules });
+      } catch (err) {
+        send({ error: err.message }, 400);
+      }
+      return;
+    }
+
+    // Preview unsaved rules: what each would match in the last N days
+    if (path === '/api/rules/preview' && method === 'POST') {
+      const body = await readBody(req);
+      const res = normalizeRules(body.rules);
+      if (!res.ok) return send({ error: res.error }, 400);
+      const days = Math.min(Math.max(parseInt(body.days) || 14, 1), 365);
+      send({ days, rules: previewRules(await getSessions(), res.rules, { days }) });
       return;
     }
 

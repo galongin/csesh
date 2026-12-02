@@ -22,6 +22,7 @@ import { LOCAL_HOST, loadRemotes, loadRemoteState, addRemote, removeRemote, setR
 import { formatBytes, formatDuration, formatDate, timeAgo, estimateCost, CLAUDE_DIR, PROJECTS_DIR, TOOL_DIR, CACHE_FILE } from '../lib/utils.js';
 import { getConfig } from '../lib/config.js';
 import { renameSessionSlug, titleToSlug } from '../lib/rename.js';
+import { RULES_FILE, RULE_MODES, loadRules, saveRules, previewRules } from '../lib/autorules.js';
 import { stat as fsStat, access, readdir } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
@@ -180,7 +181,7 @@ function statusBadge(s) {
   switch (s.status) {
     case 'wip': return imp + chalk.cyan('[WIP]');
     case 'backlog': return imp + chalk.blue('[Backlog]');
-    case 'done': return imp + chalk.green('[Done]');
+    case 'done': return imp + (s.statusAuto ? chalk.green.dim('[Done*]') : chalk.green('[Done]'));
     default: return imp + chalk.dim('[—]');
   }
 }
@@ -332,6 +333,7 @@ program
         tierLabel: s.tierLabel,
         status: s.status ?? null,
         statusExplicit: !!s.statusExplicit,
+        autoRule: s.autoRule || null,
         important: !!s.important,
         host: s.host,
         remote: !!s.remote,
@@ -366,6 +368,7 @@ program
 
     console.log(table.toString());
     console.log(chalk.dim(`  Showing ${filtered.length} of ${total} sessions`));
+    if (filtered.some(s => s.statusAuto)) console.log(chalk.dim('  [Done*] = auto-done by a rule (csesh rules list)'));
   });
 
 // ── SHOW ─────────────────────────────────────────────────────────────────────
@@ -1598,6 +1601,98 @@ remoteCmd.command('sync [name]').description('Pull session files from remote mac
       }
     }
     if (results.some(r => !r.ok)) process.exitCode = 1;
+  });
+
+// ── AUTO-DONE RULES ──────────────────────────────────────────────────────────
+
+const rulesCmd = program.command('rules').description(`Auto-done rules for cron / scripted sessions (file: ${RULES_FILE})`);
+
+function findRule(rules, key) {
+  const k = String(key || '').toLowerCase();
+  return rules.find(r => r.id === k) || rules.find(r => r.name.toLowerCase() === k);
+}
+
+function describeRule(r) {
+  const what = r.mode === 'any' ? 'any prompt' : `prompt ${r.mode} ${JSON.stringify(r.text)}`;
+  const where = [r.host && `on ${r.host}`, r.project && `in ${r.project}`, r.scriptedOnly && 'scripted only'].filter(Boolean).join(', ');
+  return `${what}${where ? chalk.dim(` (${where})`) : ''}`;
+}
+
+rulesCmd.command('list').description('List auto-done rules with their matches in the last 14 days')
+  .option('--days <n>', 'Look-back window for match counts', v => parseInt(v), 14)
+  .option('--json', 'Output as JSON')
+  .action(async (opts) => {
+    const rules = await loadRules();
+    const sessions = await loadSessions({ showProgress: !opts.json });
+    const preview = previewRules(sessions, rules, { days: opts.days || 14 });
+    if (opts.json) {
+      process.stdout.write(JSON.stringify(rules.map((r, i) => ({ ...r, matches: preview[i].count })), null, 2) + '\n');
+      return;
+    }
+    console.log(`\n  ${BRAND} ${chalk.bold('Auto-done rules')}  ${chalk.dim(RULES_FILE)}\n`);
+    if (!rules.length) console.log(chalk.dim('  No rules. Add one with: csesh rules add <name> --prompt <text>'));
+    rules.forEach((r, i) => {
+      const on = r.enabled ? chalk.green('on ') : chalk.dim('off');
+      console.log(`  ${on} ${chalk.bold(r.name)} ${chalk.dim('[' + r.id + ']')}  ${chalk.cyan(preview[i].count)} ${chalk.dim(`in ${opts.days || 14}d`)}`);
+      console.log(`      ${describeRule(r)}`);
+    });
+    console.log();
+  });
+
+rulesCmd.command('add <name>').description('Add an auto-done rule')
+  .option('--prompt <text>', 'Text to match against the first prompt')
+  .option('--mode <mode>', `How --prompt matches: ${RULE_MODES.join(', ')}`, 'prefix')
+  .option('--host <name>', 'Only sessions from this machine')
+  .option('--project <name>', 'Only sessions in this project (short name or path)')
+  .option('--any-session', 'Also match interactive sessions (default: scripted claude -p sessions only)')
+  .option('--disabled', 'Add it switched off')
+  .action(async (name, opts) => {
+    if (!name) { console.error(chalk.red('  ✗ Usage: csesh rules add <name> --prompt <text>')); process.exit(1); }
+    const rules = await loadRules();
+    try {
+      const saved = await saveRules([...rules, {
+        name, mode: opts.mode, text: opts.prompt || '', host: opts.host, project: opts.project,
+        scriptedOnly: !opts.anySession, enabled: !opts.disabled,
+      }]);
+      const r = saved[saved.length - 1];
+      console.log(chalk.green(`  ✓ Added ${chalk.bold(r.name)} [${r.id}]: `) + describeRule(r));
+      console.log(chalk.dim('  Check what it matches: csesh rules test ' + r.id));
+    } catch (err) {
+      console.error(chalk.red(`  ✗ ${err.message}`));
+      process.exit(1);
+    }
+  });
+
+for (const [cmd, desc] of [['rm', 'Delete a rule'], ['enable', 'Switch a rule on'], ['disable', 'Switch a rule off']]) {
+  rulesCmd.command(`${cmd} <rule>`).description(`${desc} (by id or name)`)
+    .action(async (key) => {
+      const rules = await loadRules();
+      const r = findRule(rules, key);
+      if (!r) { console.error(chalk.red(`  ✗ No rule "${key}". See: csesh rules list`)); process.exit(1); }
+      const next = cmd === 'rm' ? rules.filter(x => x !== r) : rules.map(x => (x === r ? { ...x, enabled: cmd === 'enable' } : x));
+      await saveRules(next);
+      console.log(chalk.green(`  ✓ ${cmd === 'rm' ? 'Deleted' : cmd === 'enable' ? 'Enabled' : 'Disabled'} ${chalk.bold(r.name)}`));
+    });
+}
+
+rulesCmd.command('test [rule]').description('Show the sessions a rule (or all rules) would mark Done')
+  .option('--days <n>', 'Look-back window', v => parseInt(v), 14)
+  .action(async (key, opts) => {
+    const rules = await loadRules();
+    const picked = key ? [findRule(rules, key)] : rules;
+    if (key && !picked[0]) { console.error(chalk.red(`  ✗ No rule "${key}". See: csesh rules list`)); process.exit(1); }
+    const sessions = await loadSessions();
+    const preview = previewRules(sessions, picked, { days: opts.days || 14, sample: 50 });
+    picked.forEach((r, i) => {
+      const p = preview[i];
+      console.log(`\n  ${chalk.bold(r.name)} ${r.enabled ? '' : chalk.dim('(off)')}  ${chalk.cyan(p.count)} match${p.count === 1 ? '' : 'es'} in ${opts.days || 14}d` +
+        (p.explicit ? chalk.dim(` · ${p.explicit} keep the status you set`) : ''));
+      for (const s of p.sample) {
+        console.log(`    ${chalk.dim(String(s.date || '').slice(0, 10))}  ${chalk.magenta((s.host || '').padEnd(16))} ${(s.project || '').slice(0, 18).padEnd(18)} ${String(s.title || '').slice(0, 60)}`);
+      }
+      if (p.count > p.sample.length) console.log(chalk.dim(`    … and ${p.count - p.sample.length} more`));
+    });
+    console.log();
   });
 
 program.command('web').description('Start web dashboard')

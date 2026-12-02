@@ -171,6 +171,25 @@ body:not(.cleanup-on) .cu{display:none!important}
 .mach-form input{font-size:.8rem}
 .mach-form .full{grid-column:1/-1}
 .mach-form .err{color:var(--red);font-size:.75rem;min-height:1em}
+/* Auto-done rules */
+.st-auto{opacity:.65;border-style:dashed}
+#rulesModal{position:fixed;inset:0;background:var(--shadow-modal);z-index:300;display:none;align-items:center;justify-content:center}
+#rulesModal .modal{background:var(--bg-1);border:1px solid var(--border);border-radius:12px;padding:24px;max-width:860px;width:96%;max-height:88vh;overflow-y:auto}
+#rulesModal h3{margin-bottom:4px;font-size:1rem}
+.rule{border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:.8rem}
+.rule.off{opacity:.6}
+.rule-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.rule-row:first-child{margin-top:0}
+.rule input[type=text],.rule select{font-size:.78rem;padding:4px 8px}
+.rule .r-name{flex:1;min-width:180px;font-weight:600}
+.rule .r-text{flex:1;min-width:220px;font-family:var(--mono)}
+.rule .r-count{font-size:.72rem;color:var(--text-3);cursor:pointer;white-space:nowrap}
+.rule .r-count b{color:var(--text-1)}
+.rule .r-sample{margin-top:6px;font-size:.72rem;color:var(--text-2);display:none}
+.rule .r-sample.open{display:block}
+.rule .r-sample div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:1px 0}
+.rule label{display:inline-flex;gap:4px;align-items:center;font-size:.75rem;color:var(--text-2)}
+#rulesErr{color:var(--red);font-size:.75rem;min-height:1em;margin-top:8px}
 
 /* Tag chips */
 .tag{display:inline-flex;align-items:center;gap:3px;font-size:.7rem;padding:2px 8px;border-radius:10px;background:var(--bg-3);color:var(--purple);font-weight:500;margin:1px}
@@ -525,6 +544,19 @@ body:not(.cleanup-on) .cu{display:none!important}
 
 <div id="toast"></div>
 
+<div id="rulesModal" onclick="closeRules()">
+  <div class="modal" onclick="event.stopPropagation()">
+    <h3>Auto-done rules</h3>
+    <div style="font-size:.72rem;color:var(--text-3)">Sessions matching an enabled rule count as <b>Done (auto)</b> — useful for cron jobs and scripted <code>claude -p</code> runs. A status you set yourself always wins. Nothing is written to your sessions, so changing or disabling a rule is instant and reversible. Counts are for the last 14 days. File: <code id="rulesFilePath">~/.claude/tools/csesh/auto-rules.json</code></div>
+    <div id="rulesList"></div>
+    <div id="rulesErr"></div>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:10px">
+      <button class="btn btn-sm" onclick="addRule()">+ Add rule</button>
+      <span style="display:flex;gap:8px"><button class="btn btn-sm" onclick="closeRules()">Cancel</button><button class="btn btn-sm btn-primary" id="rulesSaveBtn" onclick="saveRulesDraft()">Save</button></span>
+    </div>
+  </div>
+</div>
+
 <div id="machinesModal" onclick="this.style.display='none'">
   <div class="modal" onclick="event.stopPropagation()">
     <h3>Machines</h3>
@@ -606,9 +638,9 @@ const tierClasses={1:'tier-1',2:'tier-2',3:'tier-3',4:'tier-4'};
 // Workflow status (see lib/status.js — the server computes the effective status)
 const STATUS_ORDER=['wip','backlog','done'];
 const statusNames={recent:'Recently active (48h)',wip:'WIP',backlog:'Backlog',done:'Done'};
-// My view: sessions touched recently go on top whatever their status (except ones you marked Done)
+// My view: sessions touched recently go on top whatever their status (except Done ones: set by you or by an auto-done rule)
 const RECENT_MS=48*3600e3;
-function isRecent(x){return !!x.lastTimestamp&&Date.now()-new Date(x.lastTimestamp)<RECENT_MS&&!(x.status==='done'&&x.statusExplicit)}
+function isRecent(x){return !!x.lastTimestamp&&Date.now()-new Date(x.lastTimestamp)<RECENT_MS&&!(x.status==='done'&&(x.statusExplicit||x.statusAuto))}
 function myGroup(x){return isRecent(x)?'recent':x.status}
 function groupRank(x){const g=myGroup(x);return g==='recent'?-1:statusRank(x)}
 // Search: plain substring, or ignoring punctuation/case ("samba" finds "SAM-BA")
@@ -638,8 +670,8 @@ function tierBadge(t){return`<span class="tier ${tierClasses[t]||''}">${tierName
 function statusBadge(s){
   const imp=s.important?'<span class="imp" title="Important">!</span>':'';
   if(!s.status)return imp+'<span class="st st-none" title="Unsorted (Suggested / Auto-delete tier, no status set)">—</span>';
-  const how=s.statusExplicit?'Set by you':'Default from tier';
-  return imp+`<span class="st st-${s.status}" title="${how}">${statusNames[s.status]}</span>`;
+  const how=s.statusExplicit?'Set by you':s.statusAuto?`Auto-done by rule “${s.autoRule}”`:'Default from tier';
+  return imp+`<span class="st st-${s.status}${s.statusAuto?' st-auto':''}" title="${escAttr(how)}">${statusNames[s.status]}${s.statusAuto?' ·auto':''}</span>`;
 }
 function toast(msg,type='success'){const t=document.getElementById('toast');const d=document.createElement('div');d.className='toast-item '+type;d.textContent=msg;t.appendChild(d);setTimeout(()=>d.remove(),3000)}
 
@@ -709,6 +741,7 @@ function renderStatusCard(){
     row('backlog','Backlog','purple',c.backlog)+
     row('done','Done','green',c.done)+
     `<div class="tier-row clickable" onclick="showStatusTab('mine')" style="color:var(--text-3)"><span>My view</span><span>${c.wip+c.backlog+c.done}</span></div>`+
+    `<div class="tier-row clickable" onclick="openRules()" style="color:var(--text-3)" title="Mark cron jobs / scripted sessions Done automatically"><span>⚙ Auto-done rules</span><span>${allSessions.filter(x=>x.statusAuto).length}</span></div>`+
     renderMachinesCard();
 }
 
@@ -789,6 +822,105 @@ async function addMachine(){
     await loadMachines();renderMachinesModal();updateSidebar();
     toast(`Added ${name} — syncing…`);
     syncMachines([name]);
+  }catch(e){err.textContent=e.message}
+}
+// ── Auto-done rules ──
+let rulesDraft=[],rulesPreview={},rulesPreviewTimer=null,rulesDirty=false;
+const RULE_MODES=[['prefix','starts with'],['contains','contains'],['exact','is exactly'],['regex','matches regex'],['any','any prompt']];
+async function openRules(prefill){
+  const d=await api('/api/rules');
+  rulesDraft=d.rules.map(r=>({...r}));rulesDirty=false;
+  document.getElementById('rulesFilePath').textContent=d.file;
+  if(prefill){rulesDraft.unshift(prefill);rulesDirty=true}
+  document.getElementById('rulesErr').textContent='';
+  renderRules();document.getElementById('rulesModal').style.display='flex';
+  previewRulesDraft();
+  if(prefill)setTimeout(()=>document.querySelector('#rulesList .r-name')?.select(),50);
+}
+function closeRules(){
+  if(rulesDirty&&!confirm('Discard unsaved rule changes?'))return;
+  document.getElementById('rulesModal').style.display='none';
+}
+function hostOptions(sel){
+  const names=[machines.local?.name,...(machines.remotes||[]).map(r=>r.name)].filter(Boolean);
+  if(sel&&!names.includes(sel))names.push(sel);
+  return '<option value="">any machine</option>'+names.map(n=>`<option value="${escAttr(n)}"${n===sel?' selected':''}>${esc(n)}</option>`).join('');
+}
+function renderRules(){
+  const el=document.getElementById('rulesList');
+  if(!rulesDraft.length){el.innerHTML='<div style="padding:12px 0;color:var(--text-3);font-size:.8rem">No rules — add one, or open a cron session and use “Auto-done rule from this…”.</div>';return}
+  el.innerHTML=rulesDraft.map((r,i)=>{
+    const p=rulesPreview[r.id];
+    const cnt=p?`<b>${p.count}</b> match${p.count===1?'':'es'}${p.explicit?` (${p.explicit} kept: status set by you)`:''} ▾`:'…';
+    return`<div class="rule${r.enabled?'':' off'}" data-i="${i}">
+      <div class="rule-row">
+        <label title="Enabled"><input type="checkbox" ${r.enabled?'checked':''} onchange="ruleSet(${i},'enabled',this.checked)"></label>
+        <input type="text" class="r-name" value="${escAttr(r.name)}" placeholder="Rule name" oninput="ruleSet(${i},'name',this.value,true)">
+        <span class="r-count" onclick="this.closest('.rule').querySelector('.r-sample').classList.toggle('open')" title="Show matching sessions">${cnt}</span>
+        <button class="btn-icon" title="Delete rule" onclick="ruleDelete(${i})">🗑</button>
+      </div>
+      <div class="rule-row">
+        <span style="font-size:.75rem;color:var(--text-3)">First prompt</span>
+        <select onchange="ruleSet(${i},'mode',this.value)">${RULE_MODES.map(([v,l])=>`<option value="${v}"${r.mode===v?' selected':''}>${l}</option>`).join('')}</select>
+        ${r.mode==='any'?'':`<input type="text" class="r-text" value="${escAttr(r.text||'')}" placeholder="${r.mode==='regex'?'e.g. ^Run the /nightly-\\w+ skill':'text'}" oninput="ruleSet(${i},'text',this.value,true)">`}
+      </div>
+      <div class="rule-row">
+        <span style="font-size:.75rem;color:var(--text-3)">Only on</span>
+        <select onchange="ruleSet(${i},'host',this.value)">${hostOptions(r.host||'')}</select>
+        <input type="text" value="${escAttr(r.project||'')}" placeholder="any project" style="width:150px" oninput="ruleSet(${i},'project',this.value,true)" title="Project short name or full path">
+        <label title="Only sessions started non-interactively (claude -p / SDK), e.g. cron jobs"><input type="checkbox" ${r.scriptedOnly?'checked':''} onchange="ruleSet(${i},'scriptedOnly',this.checked)"> scripted only (claude -p)</label>
+      </div>
+      <div class="r-sample">${p?.sample?.length?p.sample.map(x=>`<div>${esc((x.date||'').slice(0,10))} · <span class="host">${esc(x.host)}</span> · ${esc(x.project||'')} · ${esc(x.title||'')}</div>`).join('')+(p.count>p.sample.length?`<div>… and ${p.count-p.sample.length} more</div>`:''):'No sessions in the last 14 days'}</div>
+    </div>`}).join('');
+}
+function ruleSet(i,key,val,typing){
+  rulesDraft[i][key]=val;rulesDirty=true;
+  if(!typing)renderRules();
+  else{const card=document.querySelector(`#rulesList .rule[data-i="${i}"]`);card?.classList.toggle('off',!rulesDraft[i].enabled)}
+  previewRulesDraft();
+}
+function ruleDelete(i){if(!confirm(`Delete rule “${rulesDraft[i].name}”?`))return;rulesDraft.splice(i,1);rulesDirty=true;renderRules();previewRulesDraft()}
+function newRuleId(){let n=1;while(rulesDraft.some(r=>r.id==='rule-'+n))n++;return 'rule-'+n}
+function addRule(){rulesDraft.push({id:newRuleId(),name:'New rule',enabled:true,mode:'prefix',text:'',scriptedOnly:true});rulesDirty=true;renderRules();previewRulesDraft();const n=document.querySelectorAll('#rulesList .r-name');n[n.length-1]?.select()}
+function ruleFromSession(id){
+  const s=allSessions.find(x=>x.id===id);if(!s)return;
+  const prompt=(s.firstPrompt||s.promptTitle||s.title||'').trim();
+  const short=prompt.split(/\s+/).slice(0,6).join(' ');
+  const exact=prompt.length<=40;
+  openRules({id:'rule-'+Date.now().toString(36),name:(exact?prompt:short).slice(0,60)||'New rule',enabled:true,mode:exact?'exact':'prefix',text:exact?prompt:prompt.slice(0,Math.min(prompt.length,60)),host:s.host||'',project:'',scriptedOnly:!!s.nonInteractive});
+}
+function previewRulesDraft(){
+  clearTimeout(rulesPreviewTimer);
+  rulesPreviewTimer=setTimeout(async()=>{
+    const err=document.getElementById('rulesErr');
+    try{
+      const r=await fetch('/api/rules/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rules:rulesDraft,days:14})});
+      const d=await r.json();
+      if(!r.ok){err.textContent=d.error||`HTTP ${r.status}`;return}
+      err.textContent='';
+      rulesPreview={};for(const p of d.rules)rulesPreview[p.id]=p;
+      // Update counts/samples in place so typing focus is kept
+      document.querySelectorAll('#rulesList .rule').forEach(card=>{
+        const r=rulesDraft[+card.dataset.i];const p=r&&rulesPreview[r.id];if(!p)return;
+        card.querySelector('.r-count').innerHTML=`<b>${p.count}</b> match${p.count===1?'':'es'}${p.explicit?` (${p.explicit} kept: status set by you)`:''} ▾`;
+        card.querySelector('.r-sample').innerHTML=p.sample.length?p.sample.map(x=>`<div>${esc((x.date||'').slice(0,10))} · <span class="host">${esc(x.host)}</span> · ${esc(x.project||'')} · ${esc(x.title||'')}</div>`).join('')+(p.count>p.sample.length?`<div>… and ${p.count-p.sample.length} more</div>`:''):'No sessions in the last 14 days';
+      });
+    }catch(e){err.textContent=e.message}
+  },250);
+}
+async function saveRulesDraft(){
+  const err=document.getElementById('rulesErr');
+  try{
+    const r=await fetch('/api/rules',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({rules:rulesDraft})});
+    const d=await r.json();
+    if(!r.ok){err.textContent=d.error||`HTTP ${r.status}`;return}
+    rulesDirty=false;document.getElementById('rulesModal').style.display='none';
+    const fid=focusIdx>=0?getFiltered()[focusIdx]?.id:null;
+    const sess=await api('/api/sessions?limit=100000');allSessions=sess.sessions||[];
+    updateSidebar();
+    if(document.getElementById('detail').style.display!=='none'&&currentDetailId){const s=allSessions.find(x=>x.id===currentDetailId);const sb=document.getElementById('statusBtns');if(s&&sb)sb.innerHTML=statusButtons(s)}
+    else if(document.getElementById('listView').style.display!=='none'){renderTable();keepFocusOn(fid)}
+    toast(`Saved ${d.rules.length} rule${d.rules.length===1?'':'s'} · ${allSessions.filter(x=>x.statusAuto).length} sessions auto-done`);
   }catch(e){err.textContent=e.message}
 }
 async function toggleMachine(name,disable){
@@ -1052,7 +1184,8 @@ function statusButtons(s){
   return `<button class="btn btn-sm st-btn-imp${s.important?' active':''}" onclick="toggleImportant('${s.id}')" title="Important (${keyHint('important')})"><span style="font-weight:800">!</span> Important</button>`+
     b('wip','WIP','statusWip')+b('backlog','Backlog','statusBacklog')+b('done','Done','statusDone')+
     (s.statusExplicit?`<button class="btn btn-sm" onclick="setStatus('${s.id}',null)" title="Clear — back to the default for its tier">Clear</button>`:'')+
-    `<span class="hint">${s.statusExplicit?'Set by you':s.status?'Default from tier':'Unsorted'}</span>`;
+    `<span class="hint">${s.statusExplicit?'Set by you':s.statusAuto?`Auto-done by rule “${esc(s.autoRule)}”`:s.status?'Default from tier':'Unsorted'}</span>`+
+    `<button class="btn btn-sm" style="margin-left:auto" onclick="ruleFromSession('${s.id}')" title="Create an auto-done rule that matches sessions like this one (e.g. a cron job)">⚙ Auto-done rule from this…</button>`;
 }
 function keyHint(action){const b=getKeybindings()[action];return b?keyLabel(b).join('+'):''}
 /** Re-point keyboard focus at the same session after a re-sort; if it left the view, keep the index (= next row). */
@@ -1648,11 +1781,14 @@ document.addEventListener('keydown',e=>{
     document.getElementById('infoModal').style.display='none';
     if(document.getElementById('msgSearchBar')?.style.display!=='none'&&document.getElementById('detail').style.display!=='none'){closeMsgSearch();return}
     if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'){e.target.blur();return}
+    if(document.getElementById('rulesModal').style.display==='flex'){closeRules();return}
     if(document.getElementById('detail').style.display!=='none')goBack();
     return;
   }
   // Skip remaining shortcuts if typing in a form field
   if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'||e.target.tagName==='SELECT')return;
+  // ...or while a settings window is open (keys must not change sessions behind it)
+  if(['rulesModal','machinesModal'].some(id=>document.getElementById(id)?.style.display==='flex'))return;
   const listVisible=document.getElementById('listView').style.display!=='none';
   if(matchesBinding(e,'dashboard')){e.preventDefault();showOverview()}
   else if(matchesBinding(e,'help')){e.preventDefault();renderKbHelp();document.getElementById('kbHelp').style.display='flex'}
