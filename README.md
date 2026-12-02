@@ -250,6 +250,20 @@ csesh remote disable lab-box    # stop syncing it; keeps it and its local copy (
 csesh remote rm lab-box --purge  # --purge also deletes the local copy
 ```
 
+### Auto-done rules (cron jobs, scripted runs)
+
+Recurring sessions started by a script (`claude -p`, e.g. a nightly cron job) can be marked **Done** automatically, so they don't clutter My view. Rules live in `~/.claude/tools/csesh/auto-rules.json`. Edit them in the dashboard (**⚙ Auto-done rules** under Status, with a live count of what each rule matches), or start one from a session with **Auto-done rule from this…**. The CLI works too:
+
+```bash
+csesh rules list                       # rules + matches in the last 14 days
+csesh rules add "nightly lint" --prompt "Run the /nightly-lint skill" --host build-gw
+csesh rules add "say hi" --mode exact --prompt "say hi"
+csesh rules test nightly-lint          # which sessions it would mark Done
+csesh rules disable nightly-lint       # or: enable, rm
+```
+
+A rule matches the session's first prompt (`prefix`, `contains`, `exact`, `regex` or `any`, ignoring case), optionally only on one machine or project, and by default only scripted (non-interactive) sessions. A status you set yourself always wins. Rules are applied when sessions load and nothing is written to your sessions, so changing or disabling a rule is instant and reversible. csesh ships one rule, switched off, that matches every scripted session.
+
 - The machine list lives in `~/.claude/tools/csesh/remotes.json`, which you can edit by hand. You can also add and remove machines from the dashboard (**⚙ Machines**) and sync them with **⟳ Sync remotes**.
 - It is **pull-only**: nothing is ever written to the remote machine. Only top-level `~/.claude/projects/*/*.jsonl` files are copied, into `~/.claude/tools/csesh/remotes/<name>/`, and the copy mirrors deletions.
 - Your `~/.ssh/config` applies (jump hosts, keys). ssh runs in `BatchMode`, so a machine that needs a password or is unreachable shows an error instead of hanging. Set up key-based login first.
@@ -400,6 +414,8 @@ The web server exposes a full REST API at `http://localhost:<port>/api/`.
 | `GET` | `/api/remotes` | This machine + remotes with session counts and last sync |
 | `POST` | `/api/remotes` | Add a remote `{ "name": "...", "target": "user@host", "aliases": [...], "claude": "claude" }` |
 | `POST` | `/api/remotes/:name/disable`, `/api/remotes/:name/enable` | Stop / resume syncing a remote (it stays configured and its local copy is still listed) |
+| `GET` / `PUT` | `/api/rules` | Auto-done rules (PUT replaces the whole list) |
+| `POST` | `/api/rules/preview` | What each rule in `{ "rules": [...] }` would match in the last `days` (default 14) |
 | `DELETE` | `/api/remotes/:name` | Remove a remote (`?purge=true` also deletes the local copy) |
 | `POST` | `/api/remotes/sync` | Sync remotes `{ "names": [...] }` (omit for all) |
 | `POST` | `/api/batch/trash-delete` | Batch permanent delete from trash |
