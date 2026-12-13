@@ -11,6 +11,8 @@ import { join } from 'path';
 import { normalizeRule, normalizeRules, compileRule, tagAutoRules, previewRules, DEFAULT_RULES } from '../lib/autorules.js';
 import { applyStatus } from '../lib/status.js';
 import { promptText } from '../lib/utils.js';
+import { fastScan, fullScan, isTypedPrompt } from '../lib/scanner.js';
+import { writeFileSync } from 'fs';
 
 const cron = (over = {}) => ({
   id: 'c1', host: 'build-gw', shortProject: 'top', project: '/space/alice/top', nonInteractive: true,
@@ -82,6 +84,90 @@ describe('Auto-done rules — matching', () => {
     assert.deepEqual([s.autoRule, s.autoRuleId], ['first', 'first']);
     const [t] = tagAutoRules([cron({ nonInteractive: false })], rules);
     assert.equal(t.autoRule, null);
+  });
+});
+
+describe('Auto-done rules — last prompt', () => {
+  const DONE = '^(ok(ay)?[\\s,.!]*)?(all )?done[\\s.!]*$';
+  const done = over => normalizeRule({ name: 'said done', mode: 'regex', text: DONE, on: 'last', scriptedOnly: false, ...over }).rule;
+  const chat = over => cron({ nonInteractive: false, firstPrompt: 'find the old session', ...over });
+
+  it('should keep "on" only for last-prompt rules and reject bad values', () => {
+    assert.equal(done().on, 'last');
+    assert.equal('on' in normalizeRule({ name: 'a', mode: 'exact', text: 'x', on: 'first' }).rule, false);
+    assert.match(normalizeRule({ name: 'a', mode: 'exact', text: 'x', on: 'middle' }).error, /on must be/);
+    assert.match(normalizeRule({ name: 'a', mode: 'any', on: 'last', host: 'build-gw' }).error, /needs text/);
+  });
+
+  it('should match a short closing "done", not a sentence that contains it', () => {
+    const test = compileRule(done());
+    for (const p of ['done', 'Done!', 'ok. done !', 'OK, all done']) assert.equal(test(chat({ lastPrompt: p })), true, p);
+    for (const p of ['is the build done?', 'done with step 1, now do step 2', '']) assert.equal(test(chat({ lastPrompt: p })), false, p);
+  });
+
+  it('should look at the last prompt only, with no fallback to the title', () => {
+    assert.equal(compileRule(done())(chat({ firstPrompt: 'done', title: 'done' })), false);
+    assert.equal(compileRule(done({ on: 'first' }))(chat({ firstPrompt: 'done' })), true);
+  });
+
+  it('should reopen the session when you write to it again', () => {
+    const rules = [done()];
+    const status = over => applyStatus(tagAutoRules([chat(over)], rules))[0].status;
+    assert.equal(status({ lastPrompt: 'Done!' }), 'done');
+    assert.equal(status({ lastPrompt: 'one more thing' }), 'backlog');
+    assert.equal(status({ lastPrompt: 'Done!', storedStatus: 'wip' }), 'wip');
+  });
+});
+
+describe('Scanner — last typed prompt', () => {
+  const user = (content, extra = {}) => ({ type: 'user', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content }, ...extra });
+  const assistant = text => ({ type: 'assistant', timestamp: '2026-01-01T00:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const scanBoth = async records => {
+    const dir = mkdtempSync(join(tmpdir(), 'csesh-scan-'));
+    try {
+      const filePath = join(dir, 'abc.jsonl');
+      writeFileSync(filePath, records.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const f = { id: 'abc', filePath, projectSlug: '-tmp-x' };
+      return [(await fastScan(f)).lastPrompt, (await fullScan(f)).lastPrompt];
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  it('should tell typed prompts from the records Claude Code writes', () => {
+    assert.equal(isTypedPrompt(user('Done!')), true);
+    assert.equal(isTypedPrompt(user([{ type: 'text', text: 'look at this' }, { type: 'image', source: {} }])), true);
+    assert.equal(isTypedPrompt(user('<command-message>comments</command-message>\n<command-name>/comments</command-name>')), true, 'a skill you invoked');
+    assert.equal(isTypedPrompt(user([{ type: 'tool_result', tool_use_id: 't1', content: 'done' }])), false);
+    assert.equal(isTypedPrompt(user('Done!', { isMeta: true })), false);
+    assert.equal(isTypedPrompt(user('Done!', { isSidechain: true })), false);
+    assert.equal(isTypedPrompt(user('summary…', { isCompactSummary: true })), false);
+    for (const t of ['<command-name>/exit</command-name>', '<local-command-stdout>Bye!</local-command-stdout>', '<task-notification>\n<task-id>1</task-id>',
+      '<bash-input>ls</bash-input>', '<system-reminder>\nnote\n</system-reminder>']) assert.equal(isTypedPrompt(user(t)), false, t);
+    assert.equal(isTypedPrompt(user([{ type: 'text', text: '[Request interrupted by user]' }])), false);
+    assert.equal(isTypedPrompt(assistant('done')), false);
+  });
+
+  it('should skip /exit, tool results and notices after the closing prompt', async () => {
+    const [fast, full] = await scanBoth([
+      user('find the old session'), assistant('found it'),
+      user('ok. done !'), assistant('Good.'),
+      user([{ type: 'tool_result', tool_use_id: 't1', content: 'x' }]),
+      user('<task-notification>\n<task-id>1</task-id>\n</task-notification>'),
+      user('<command-name>/exit</command-name>\n<command-message>exit</command-message>'),
+      user('<local-command-stdout>Bye!</local-command-stdout>'),
+    ]);
+    assert.deepEqual([fast, full], ['ok. done !', 'ok. done !']);
+  });
+
+  it('should find the closing prompt even when it is far from the end of the file (fast scan)', async () => {
+    const filler = Array.from({ length: 40 }, (_, i) => assistant('step ' + i));
+    const head = Array.from({ length: 40 }, (_, i) => (i % 2 ? assistant('a' + i) : user('question ' + i)));
+    const [fast, full] = await scanBoth([...head, user('Done!'), ...filler]);
+    assert.deepEqual([fast, full], ['Done!', 'Done!']);
+  });
+
+  it('should use the newest prompt, so a later message replaces the closing one', async () => {
+    const [fast, full] = await scanBoth([user('first'), assistant('a'), user('Done!'), assistant('b'), user('actually, one more thing'), assistant('c')]);
+    assert.deepEqual([fast, full], ['actually, one more thing', 'actually, one more thing']);
   });
 });
 

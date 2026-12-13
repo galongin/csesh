@@ -22,7 +22,7 @@ import { LOCAL_HOST, loadRemotes, loadRemoteState, addRemote, removeRemote, setR
 import { formatBytes, formatDuration, formatDate, timeAgo, estimateCost, CLAUDE_DIR, PROJECTS_DIR, TOOL_DIR, CACHE_FILE } from '../lib/utils.js';
 import { getConfig } from '../lib/config.js';
 import { renameSessionSlug, titleToSlug } from '../lib/rename.js';
-import { RULES_FILE, RULE_MODES, loadRules, saveRules, previewRules } from '../lib/autorules.js';
+import { RULES_FILE, RULE_MODES, RULE_ON, loadRules, saveRules, previewRules } from '../lib/autorules.js';
 import { stat as fsStat, access, readdir } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
@@ -1613,7 +1613,7 @@ function findRule(rules, key) {
 }
 
 function describeRule(r) {
-  const what = r.mode === 'any' ? 'any prompt' : `prompt ${r.mode} ${JSON.stringify(r.text)}`;
+  const what = r.mode === 'any' ? 'any prompt' : `${r.on === 'last' ? 'last prompt' : 'prompt'} ${r.mode} ${JSON.stringify(r.text)}`;
   const where = [r.host && `on ${r.host}`, r.project && `in ${r.project}`, r.scriptedOnly && 'scripted only'].filter(Boolean).join(', ');
   return `${what}${where ? chalk.dim(` (${where})`) : ''}`;
 }
@@ -1640,8 +1640,9 @@ rulesCmd.command('list').description('List auto-done rules with their matches in
   });
 
 rulesCmd.command('add <name>').description('Add an auto-done rule')
-  .option('--prompt <text>', 'Text to match against the first prompt')
+  .option('--prompt <text>', 'Text to match against the prompt')
   .option('--mode <mode>', `How --prompt matches: ${RULE_MODES.join(', ')}`, 'prefix')
+  .option('--on <which>', `Which prompt to match: ${RULE_ON.join(', ')} (last = the last one you typed, e.g. a closing "Done!")`, 'first')
   .option('--host <name>', 'Only sessions from this machine')
   .option('--project <name>', 'Only sessions in this project (short name or path)')
   .option('--any-session', 'Also match interactive sessions (default: scripted claude -p sessions only)')
@@ -1651,7 +1652,7 @@ rulesCmd.command('add <name>').description('Add an auto-done rule')
     const rules = await loadRules();
     try {
       const saved = await saveRules([...rules, {
-        name, mode: opts.mode, text: opts.prompt || '', host: opts.host, project: opts.project,
+        name, mode: opts.mode, text: opts.prompt || '', on: opts.on, host: opts.host, project: opts.project,
         scriptedOnly: !opts.anySession, enabled: !opts.disabled,
       }]);
       const r = saved[saved.length - 1];

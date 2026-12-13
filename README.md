@@ -258,11 +258,13 @@ Recurring sessions started by a script (`claude -p`, e.g. a nightly cron job) ca
 csesh rules list                       # rules + matches in the last 14 days
 csesh rules add "nightly lint" --prompt "Run the /nightly-lint skill" --host build-gw
 csesh rules add "say hi" --mode exact --prompt "say hi"
+csesh rules add "said done" --on last --mode regex --any-session \
+    --prompt '^(ok(ay)?[\s,.!]*)?(all )?done[\s.!]*$'    # you closed the session with "Done!"
 csesh rules test nightly-lint          # which sessions it would mark Done
 csesh rules disable nightly-lint       # or: enable, rm
 ```
 
-A rule matches the session's first prompt (`prefix`, `contains`, `exact`, `regex` or `any`, ignoring case), optionally only on one machine or project, and by default only scripted (non-interactive) sessions. A status you set yourself always wins. Rules are applied when sessions load and nothing is written to your sessions, so changing or disabling a rule is instant and reversible. csesh ships one rule, switched off, that matches every scripted session.
+A rule matches the session's first prompt (`prefix`, `contains`, `exact`, `regex` or `any`, ignoring case), optionally only on one machine or project, and by default only scripted (non-interactive) sessions. With `--on last` (**Last prompt** in the dashboard) it matches the last prompt you typed instead, so you can close a session by ending it with a word like "Done!"; write to the session again and it reopens. This works for sessions on remote machines too, once they are synced. A status you set yourself always wins. Rules are applied when sessions load and nothing is written to your sessions, so changing or disabling a rule is instant and reversible. csesh ships one rule, switched off, that matches every scripted session.
 
 - The machine list lives in `~/.claude/tools/csesh/remotes.json`, which you can edit by hand. You can also add and remove machines from the dashboard (**⚙ Machines**) and sync them with **⟳ Sync remotes**.
 - It is **pull-only**: nothing is ever written to the remote machine. Only top-level `~/.claude/projects/*/*.jsonl` files are copied, into `~/.claude/tools/csesh/remotes/<name>/`, and the copy mirrors deletions.

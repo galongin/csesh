@@ -860,7 +860,7 @@ function renderRules(){
         <button class="btn-icon" title="Delete rule" onclick="ruleDelete(${i})">🗑</button>
       </div>
       <div class="rule-row">
-        <span style="font-size:.75rem;color:var(--text-3)">First prompt</span>
+        <select onchange="ruleSet(${i},'on',this.value)" title="Which prompt to match. Last prompt: the last one you typed, e.g. a closing “Done!” — the session reopens when you write to it again">${[['first','First prompt'],['last','Last prompt']].map(([v,l])=>`<option value="${v}"${(r.on||'first')===v?' selected':''}>${l}</option>`).join('')}</select>
         <select onchange="ruleSet(${i},'mode',this.value)">${RULE_MODES.map(([v,l])=>`<option value="${v}"${r.mode===v?' selected':''}>${l}</option>`).join('')}</select>
         ${r.mode==='any'?'':`<input type="text" class="r-text" value="${escAttr(r.text||'')}" placeholder="${r.mode==='regex'?'e.g. ^Run the /nightly-\\w+ skill':'text'}" oninput="ruleSet(${i},'text',this.value,true)">`}
       </div>
